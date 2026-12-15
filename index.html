@@ -1431,6 +1431,20 @@ html:has(#qianLight),body:has(#qianLight),#stage:has(#qianLight),#qianLight{touc
  #harbor .dock-text{font-size:15px;letter-spacing:.04em;gap:.55em}
 }
 @media(max-height:465px){#harbor .dock-in{padding:4vh 0 max(7vh,env(safe-area-inset-bottom))}#harbor h1{width:41vh}#harbor .dock-line{margin:5vh 0 .6em}#harbor .dock-sub{margin-top:.62em}}
+.tide-buffer{display:grid;place-items:center;background:linear-gradient(0deg,#04151be8,#071b2199),var(--poster) 50% 53%/cover no-repeat;color:#f8f0db}
+.buffer-body{width:min(78vw,500px);padding-block:4vh;text-shadow:0 1px 7px #061314}
+.buffer-heading,.buffer-actions{display:flex;gap:1em;align-items:center;justify-content:space-between}
+.buffer-heading{font:500 clamp(17px,3.35vh,26px)/1.48 var(--serif);letter-spacing:.085em}
+.buffer-heading b{font:500 1.04rem var(--mono);color:#ffda9e}
+.buffer-rail{height:2px;background:#f2f0d847;margin:1.2em 0 .9em}
+.buffer-rail i{display:block;height:100%;transform-origin:left;transform:scaleX(0);background:#ffd79a;box-shadow:0 0 12px #ffb34747}
+.buffer-body p{color:#c2d4cf;line-height:1.65;font-size:clamp(13px,1.9vh,17px);margin:0}
+.buffer-actions{margin-top:clamp(12px,4vh,32px);font-size:clamp(14px,2vh,18px)}
+.buffer-actions button{min-height:44px}
+.buffer-actions .plain{margin-left:auto;color:#e0e7e1;padding-right:0}
+.buffer-actions .plain:hover{color:#ffda9e}
+@media(prefers-reduced-motion:no-preference){.buffer-rail i{transition:transform .18s linear}}
+
 </style>
 <section id="harbor" aria-label="游戏准备">
  <div class="dock-in">
@@ -1461,8 +1475,8 @@ html:has(#qianLight),body:has(#qianLight),#stage:has(#qianLight),#qianLight{touc
    <div class="dock-text"><i aria-hidden="true"></i><span role="status" id="dock-note">正在准备游戏</span></div>
    <span id="dock-pct" class="dock-count dock-nums">0%</span>
   </div>
-  <div class="dock-track" role="progressbar" aria-label="资源下载与校验" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="dock-ink"></div></div>
-  <div class="dock-row dock-sub"><span id="dock-tip">下载完成后再接听电话，游玩时无需联网。</span><span class="dock-nums" id="dock-size"></span></div>
+  <div class="dock-track" role="progressbar" aria-label="开场下载与校验" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="dock-ink"></div></div>
+  <div class="dock-row dock-sub"><span id="dock-tip">开场就绪后即可游玩，后续影像将在后台下载。</span><span class="dock-nums" id="dock-size"></span></div>
   <button type="button" hidden class="dock-retry">继续下载</button>
   <noscript>请用支持 JavaScript 的浏览器打开游戏。</noscript>
  </div>
@@ -1473,22 +1487,27 @@ html:has(#qianLight),body:has(#qianLight),#stage:has(#qianLight),#qianLight{touc
  'use strict';
  const $=s=>document.querySelector(s), cover=$('#harbor'), stage=$('#stage');
  const note=$('#dock-note'),tip=$('#dock-tip'),again=$('.dock-retry'),count=$('#dock-pct'),size=$('#dock-size'),ink=$('.dock-ink'),bar=$('.dock-track');
- const files=JSON.parse($('#manifest').textContent), pieces=files.flatMap(f=>f.parts);
- const total=pieces.reduce((n,p)=>n+p.size,0);
- const fmt=n=>(n/1000000).toFixed(1), sleep=t=>new Promise(res=>setTimeout(res,t));
- const store='after-the-tide-seven-v1', base=new URL('./',location.href);
- let cache=null, queued=false, started=false, busy=false, refresh=false;
+ const files=JSON.parse($('#manifest').textContent);
+ const later=new Map(['radio.mp4','reunion.mp4'].map(name=>[name,files.find(f=>f.name===name)]));
+ const first=files.filter(f=>!later.has(f.name)), pieces=first.flatMap(f=>f.parts);
+ const bytes=parts=>parts.reduce((n,p)=>n+p.size,0);
+ const loaded=parts=>parts.reduce((n,p)=>n+(p.blob?p.size:Math.min(p.have||0,p.size)),0);
+ const total=bytes(pieces),fmt=n=>(n/1000000).toFixed(1),sleep=t=>new Promise(res=>setTimeout(res,t));
+ const store='after-the-tide-seven-v1',base=new URL('./',location.href);
+ const urls=window.TideAssets=Object.create(null),jobs=new Map();
+ let cache=null,queued=false,started=false,busy=false,refresh=false,waiting=null,connections=0;
  const partURL=p=>new URL(p.path,base).href;
  function draw(){
   queued=false;
-  
-  const current=pieces.reduce((n,p)=>n+(p.blob?p.size:Math.min(p.have||0,p.size)),0);
-  const pc=started?100:Math.min(99,Math.floor(100*current/total));
+  if(started){waiting?.progress();return}
+  const current=loaded(pieces),pc=Math.min(99,Math.floor(100*current/total));
   count.textContent=pc+'%';bar.setAttribute('aria-valuenow',pc);
   ink.style.transform='scaleX('+(pc/100)+')';
-  size.textContent=fmt(started?total:current)+' / '+fmt(total)+' MB';
+  size.textContent=fmt(current)+' / '+fmt(total)+' MB'
  }
- function paint(){if(!queued){queued=true;requestAnimationFrame(draw)}}
+ function paint(){
+  if((!started||waiting)&&!queued){queued=true;requestAnimationFrame(draw)}
+ }
  function failure(message){return Object.assign(new Error(message),{notice:message})}
  async function verify(p,bytes){
   if(bytes.byteLength!==p.size)throw Error('长度校验未通过');
@@ -1496,7 +1515,7 @@ html:has(#qianLight),body:has(#qianLight),#stage:has(#qianLight),#qianLight{touc
   if(Array.from(dig,b=>b.toString(16).padStart(2,'0')).join('')!==p.sha256)throw Error('内容校验未通过');
   p.blob=new Blob([bytes]);p.have=0;paint()
  }
- // Keep the Pages connection when it is quick. On slow connections try one
+  // Keep the Pages connection when it is quick. On slow connections try one
  // different piece via the same GitHub repository. Never race duplicate downloads.
  const backup=location.hostname==='dobby2340-hash.github.io'
     ?'https://raw.githubusercontent.com/dobby2340-hash/after-the-tide/f17af0ebb60a155d65f905cfe692122ab6176c01/':'';
@@ -1544,7 +1563,6 @@ html:has(#qianLight),body:has(#qianLight),#stage:has(#qianLight),#qianLight{touc
    }
    clearTimeout(timer);
    await verify(p,data);
-   note.textContent="正在下载并校验游戏资源";
    sampled(route,p,performance.now()-start);
    if(cache)try{await cache.put(partURL(p),new Response(p.blob))}catch{}
   }catch(e){
@@ -1564,33 +1582,22 @@ html:has(#qianLight),body:has(#qianLight),#stage:has(#qianLight),#qianLight{touc
   if(!navigator.onLine)return false;
   for(let a=0;a<4;a++){
    try{await download(p,a);return true}
-   catch(e){
+   catch{
     if(!navigator.onLine||a===3)return false;
-    note.textContent='正在重试未完成的片段';
+    if(!started)note.textContent='正在重试未完成的片段';
     await sleep([180,950,2400][a]+Math.random()*260)
    }
   }
  }
- async function allParts(){
-  if(!cache)try{cache=await caches.open(store)}catch{}
-  const pending=pieces.filter(p=>!p.blob).sort((a,b)=>b.size-a.size);
-  let halted=false;
+ async function collect(parts,concurrency){
+  const pending=parts.filter(p=>!p.blob).sort((a,b)=>b.size-a.size);
   async function worker(){
-   while(pending.length&&!halted){
-    const part=pending.shift();
-    if(!await obtain(part)&&navigator.onLine)halted=true
-   }
+   while(pending.length)await obtain(pending.shift())
   }
-  await Promise.all(Array.from({length:4},worker));
-  const missing=pieces.filter(p=>!p.blob);
-  if(missing.length){
-   note.textContent=navigator.onLine?'有片段还没下载完整':'网络已断开';
-   tip.textContent='已保留校验通过的内容，还差 '+missing.length+' 段。连网后可以继续。';
-   return false
-  }
-  draw();return true
+  await Promise.all(Array.from({length:Math.min(concurrency,pending.length)},worker));
+  return parts.filter(p=>!p.blob).length
  }
- function loadImage(url){
+  function loadImage(url){
   return new Promise((resolve,reject)=>{
    const img=new Image(),timer=setTimeout(()=>end(false),15000);
    function end(ok){clearTimeout(timer);img.onload=img.onerror=null;ok?resolve():reject(failure('图片读取失败，请刷新页面再试。'))}
@@ -1621,6 +1628,7 @@ html:has(#qianLight),body:has(#qianLight),#stage:has(#qianLight),#qianLight{touc
   });
   URL.revokeObjectURL(url)
  }
+
  async function prepareBank(){
  const items=Object.entries(window.TideBank||{}), Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext;
  if(items.length!==28||!Offline)throw Error('浏览器无法读取音效');
@@ -1663,55 +1671,178 @@ html:has(#qianLight),body:has(#qianLight),#stage:has(#qianLight),#qianLight{touc
  for(const [key,buffer] of clips)window.TideBank[key]=[buffer.sampleRate,1,'']
 }
 
+ function assemble(f){
+  return URL.createObjectURL(new Blob(f.parts.map(p=>p.blob),{type:f.type}))
+ }
+ // A clip can be requested by the download queue, the story and a replay.
+ // Only publish its URL once every part and the assembled movie have passed.
+ async function prepareClip(file){
+  // If the connection came back during a previous batch, recheck just its gaps.
+  let missing,generation;
+  do{
+   generation=connections;missing=await collect(file.parts,2)
+  }while(missing&&navigator.onLine&&generation!==connections);
+  if(missing)throw failure(navigator.onLine?'有片段没能下载完整。':'网络已断开，连网后会自动继续。');
+  const url=assemble(file);
+  try{await mediaCheck(file,url)}catch(e){URL.revokeObjectURL(url);throw e}
+  urls[file.name]=url;
+  for(const p of file.parts)delete p.blob;
+  return url
+ }
+ function ensure(name){
+  if(!later.has(name))return Promise.reject(Error('未知片段'));
+  if(urls[name])return Promise.resolve(urls[name]);
+  if(!jobs.has(name)){
+   jobs.set(name,prepareClip(later.get(name)).finally(()=>jobs.delete(name)))
+  }
+  return jobs.get(name)
+ }
+ // An explicit playback request may overtake the queue, e.g. a late save.
+ // Normal play uses just two background requests at a time, in story order.
+ async function background(){
+  const generation=connections;
+  for(const name of later.keys()){
+   if(generation!==connections)return;
+   try{await ensure(name)}catch{/* Keep verified parts for reconnect or playback. */}
+  }
+ }
+ function bindPlayer(){
+  const player=window.TideScenes;
+  window.TideClips={ensure};
+  window.TideScenes={
+   name:player.name,
+   get active(){return !!waiting||player.active},
+   play(id,options={}){
+    if(waiting||player.active)return;
+    const key=id+'.mp4';
+    if(!later.has(key)||urls[key])return player.play(id,options);
+    waitForClip(player,id,key,options)
+   }
+  }
+ }
+ function waitForClip(player,id,key,options){
+  const parts=later.get(key).parts,totalBytes=bytes(parts);
+  const el=document.createElement('section');
+  el.className='tide-screen tide-buffer';
+  el.setAttribute('role','dialog');el.setAttribute('aria-modal','true');
+  el.setAttribute('aria-label',player.name(id));
+  el.innerHTML='<div class="buffer-body"><div class="buffer-heading"><span role="status"></span><b></b></div>'+
+   '<div class="buffer-rail"><i></i></div><p></p><div class="buffer-actions">'+
+   '<button class="primary" hidden>继续下载</button><button class="plain">'+(options.replay?'返回':'跳过这段')+'</button></div></div>';
+  const label=el.querySelector('span'),amount=el.querySelector('b'),line=el.querySelector('i');
+  const help=el.querySelector('p'),retry=el.querySelector('.primary'),skip=el.querySelector('.plain');
+  const blocked=Array.from(stage.children).filter(b=>b.id!=='turn'&&!b.inert);
+  const oldFocus=document.activeElement;
+  blocked.forEach(b=>b.inert=true);
+  stage.appendChild(el);el.tabIndex=-1;el.focus({preventScroll:true});
+  window.Sfx.focus('quiet');
+  let closed=false,attempt=0;
+  function progress(){
+   const pc=urls[key]?100:Math.min(99,Math.floor(100*loaded(parts)/totalBytes));
+   amount.textContent=pc+'%';line.style.transform='scaleX('+(pc/100)+')'
+  }
+  function close(){
+   closed=true;waiting=null;
+   window.removeEventListener('keydown',keys,true);
+   document.removeEventListener('visibilitychange',ready);
+   el.remove();blocked.forEach(b=>b.inert=false);
+   if(oldFocus?.isConnected)oldFocus.focus({preventScroll:true})
+  }
+  function leave(){
+   if(closed)return;
+   close();window.Sfx.focus();options.done?.('skip')
+  }
+  function keys(e){
+   if(e.code==='Escape'&&!e.repeat){e.stopImmediatePropagation();e.preventDefault();leave()}
+  }
+  function ready(){
+   if(closed||!urls[key]||document.hidden)return;
+   close();player.play(id,options)
+  }
+  function resume(){
+   const token=++attempt;
+   label.textContent=id==='radio'?'正在接收调度录音':'正在加载影像';
+   help.textContent='准备好后会自动播放，调查进度已保留。';
+   retry.hidden=true;progress();
+   ensure(key).then(()=>{
+    if(closed||token!==attempt)return;
+    progress();ready()
+   },e=>{
+    if(closed||token!==attempt)return;
+    progress();retry.hidden=false;
+    label.textContent=navigator.onLine?'下载暂停':'正在等待网络恢复';
+    help.textContent=e.notice||'已下载的部分会保留，请重试。'
+   })
+  }
+  skip.onclick=leave;retry.onclick=resume;
+  waiting={progress,resume};
+  window.addEventListener('keydown',keys,true);
+  document.addEventListener('visibilitychange',ready);
+  resume()
+ }
  async function initialize(){
   refresh=true;
-  note.textContent='正在检查画面和声音';tip.textContent='资源已下载，正在准备播放。';
-  const urls=window.TideAssets=Object.create(null);
-  for(const file of files){
-   const blob=new Blob(file.parts.map(p=>p.blob),{type:file.type});
-   urls[file.name]=URL.createObjectURL(blob)
-  }
-  for(const f of files.filter(f=>f.type.startsWith('image/')))await loadImage(urls[f.name]);
-  for(const f of files.filter(f=>f.duration))await mediaCheck(f,urls[f.name]);
+  note.textContent='正在检查画面和声音';tip.textContent='戴上耳机，听听雨声里的电话。';
+  for(const f of first)urls[f.name]=assemble(f);
+  for(const f of first.filter(f=>f.type.startsWith('image/')))await loadImage(urls[f.name]);
+  for(const f of first.filter(f=>f.duration))await mediaCheck(f,urls[f.name]);
   document.documentElement.style.setProperty('--poster','url("'+urls['title.png']+'")');
   await install(urls['sounds.js']);await prepareBank();
   await install(urls['game.js']);
   if(!window.TideScenes||!window.Sfx||!$('#titleActions button'))throw Error('无法启动游戏');
-  started=true;draw();note.textContent='准备就绪';tip.textContent='戴上耳机，听听雨声里的电话。';
-  
+  bindPlayer();
+  started=true;
+  count.textContent='100%';bar.setAttribute('aria-valuenow',100);ink.style.transform='scaleX(1)';
+  size.textContent=fmt(total)+' / '+fmt(total)+' MB';note.textContent='开场已就绪';
   for(const p of pieces)delete p.blob;
   if(cache){
-   const keep=new Set(pieces.map(partURL));
+   const keep=new Set(files.flatMap(f=>f.parts).map(partURL));
    cache.keys().then(keys=>keys.forEach(k=>{if(k.url.startsWith(base.href)&&!keep.has(k.url))cache.delete(k).catch(()=>{})})).catch(()=>{})
   }
-  await sleep(360);
-  cover.style.opacity='0';cover.style.pointerEvents='none';cover.setAttribute('aria-hidden','true');stage.hidden=false;stage.removeAttribute('inert');
-  setTimeout(()=>cover.remove(),360)
+  await sleep(300);
+  cover.style.opacity='0';cover.style.pointerEvents='none';cover.setAttribute('aria-hidden','true');
+  stage.hidden=false;stage.removeAttribute('inert');
+  setTimeout(()=>cover.remove(),360);
+  background()
  }
  async function run(){
   if(busy||started)return;
   if(refresh){location.reload();return}
+  const generation=connections;
   busy=true;again.hidden=true;
-  note.textContent='正在下载并校验游戏资源';tip.textContent='下载完成后再接听电话，游玩时无需联网。';draw();
+  note.textContent='正在准备开场';tip.textContent='开场就绪后即可游玩，后续影像将在后台下载。';draw();
   try{
    if(!window.crypto?.subtle||!window.fetch||!window.AbortController){
     refresh=true;throw failure('请通过 HTTPS 在新版系统浏览器中打开游戏。')
    }
-   if(await allParts())await initialize();else if(navigator.onLine){tip.textContent=tip.textContent.replace('连网后可以继续。','请点下方按钮重试。')}
+   if(!cache)try{cache=await caches.open(store)}catch{}
+   const missing=await collect(pieces,4);
+   if(!missing)await initialize();
+   else{
+    note.textContent=navigator.onLine?'开场还没下载完整':'网络已断开';
+    tip.textContent='已保留校验通过的内容，还差 '+missing+' 段。'+(navigator.onLine?'请点下方按钮重试。':'连网后可以继续。')
+   }
   }catch(e){
    console.error(e);
    note.textContent='游戏尚未准备好';
    tip.textContent=e.notice||'初始化未完成，请刷新重试。'
   }finally{
    busy=false;
-   if(!started){again.textContent=refresh?'重新加载':'继续下载';again.hidden=false}
+   if(!started){
+    again.textContent=refresh?'重新加载':'继续下载';again.hidden=false;
+    if(!refresh&&generation!==connections&&navigator.onLine)run()
+   }
   }
  }
  again.onclick=run;
- window.addEventListener('online',()=>{if(!refresh&&!busy&&!started)run()});
+ window.addEventListener('online',()=>{
+  connections++;
+  if(!started){if(!refresh&&!busy)run();return}
+  if(stage.hidden)return;
+  waiting?.resume();background()
+ });
  run()
 })();
-
 
 </script>
 
